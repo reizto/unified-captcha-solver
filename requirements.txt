@@ -1,0 +1,11 @@
+fastapi>=0.95
+uvicorn
+camoufox[fetch]
+playwright==1.49.1
+loguru
+psutil
+pyyaml
+httpx
+pillow
+pytesseract
+requests

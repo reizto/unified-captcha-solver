@@ -1,0 +1,21 @@
+server:
+  host: "127.0.0.1"
+  port: 8003
+  api_key: ""   # optional; leave empty for local-only use
+browser:
+  headless: true
+  workers: 1
+  pages_per_worker: 1
+  cleanup_interval_minutes: 30
+  proxy_support: false
+  proxy_file: "proxies.txt"
+security:
+  allow_private_targets: false
+  allowed_schemes: ["http", "https"]
+image_solver:
+  router_url: "http://127.0.0.1:20128/v1/chat/completions"
+  router_key: "EMPTY"
+  primary_model: "cf/@cf/llava-hf/llava-1.5-7b-hf"
+  fallback_models: []
+  timeout_s: 30
+  ocr_backend: "tesseract"

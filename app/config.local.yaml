@@ -1,0 +1,34 @@
+router_url: "http://127.0.0.1:20128/v1/chat/completions"
+router_key: "EMPTY"
+timeout_s: 30
+models:
+  primary: "dummy-vision"
+  fallback: []
+server:
+  host: "127.0.0.1"
+  port: 8002
+solve:
+  max_tokens: 256
+  timeout_s: 30
+  retry_on_garbled: 0
+  max_image_bytes: 4194304
+ocr:
+  backend: "tesseract"
+  scale: 3
+  threshold: 160
+  psm: 7
+  whitelist: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+  min_confidence_text: 50
+  min_confidence_math: 50
+log_level: "INFO"
+prompts:
+  image_text: |
+    Read text. Last line: ANSWER: <text>
+  math: |
+    Solve math. Last line: ANSWER: <number>
+  hcaptcha_image: |
+    Select cells. Last line: ANSWER: [indices]
+  recaptcha_v2: |
+    Select cells. Last line: ANSWER: [indices]
+  object_select: |
+    Select object boxes. Last line: ANSWER: {}
