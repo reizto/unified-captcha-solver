@@ -1,0 +1,19 @@
+[Unit]
+Description=Unified CAPTCHA Solver
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/unified-captcha-solver
+Environment=UNIFIED_CAPTCHA_CONFIG=/opt/unified-captcha-solver/config.example.yaml
+EnvironmentFile=-/opt/unified-captcha-solver/.env
+ExecStart=/opt/unified-captcha-solver/.venv/bin/python /opt/unified-captcha-solver/run.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

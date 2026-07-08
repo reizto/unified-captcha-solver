@@ -1,0 +1,11 @@
+services:
+  unified-captcha-solver:
+    build: .
+    container_name: unified-captcha-solver
+    restart: unless-stopped
+    environment:
+      - CAPTCHA_API_KEY=${CAPTCHA_API_KEY:-}
+      - UNIFIED_CAPTCHA_CONFIG=/app/config.example.yaml
+    ports:
+      - "127.0.0.1:8003:8003"
+    shm_size: "1gb"
