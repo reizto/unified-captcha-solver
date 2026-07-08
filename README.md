@@ -78,6 +78,8 @@ Default install path: `/opt/unified-captcha-solver`.
 
 See [`docs/API.md`](docs/API.md).
 
+Benchmarks: [`docs/BENCHMARKS.md`](docs/BENCHMARKS.md).
+
 Core endpoints:
 
 - `GET /health`
