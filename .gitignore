@@ -5,3 +5,5 @@ __pycache__/
 .env
 *.log
 .DS_Store
+app/debug_logs/
+config.yaml

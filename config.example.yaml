@@ -19,3 +19,16 @@ image_solver:
   fallback_models: []
   timeout_s: 30
   ocr_backend: "tesseract"
+
+# ── Turnstile fallback chain: browser (Camoufox) → 2captcha → yescaptcha ──
+# When the local browser solver fails MAX_ROUNDS, the request is handed off
+# to paid solver services in order. Keys are best supplied via env (safer,
+# not committed): TWOCAPTCHA_API_KEY / YESCAPTCHA_API_KEY.
+twocaptcha:
+  enabled: true
+  poll_timeout_s: 120
+  # api_key: ""          # prefer env TWOCAPTCHA_API_KEY
+yescaptcha:
+  enabled: true
+  poll_timeout_s: 120
+  # api_keys: []         # prefer env YESCAPTCHA_API_KEY (comma-separated for multiple)

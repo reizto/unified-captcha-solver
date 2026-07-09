@@ -4,6 +4,7 @@ import sys
 import time
 import uuid
 import asyncio
+import re
 from fastapi import FastAPI, Query, HTTPException, Request
 from fastapi.responses import JSONResponse
 from loguru import logger
@@ -63,10 +64,35 @@ class ClearanceAPIServer:
         self._proxy_index = 0
         self.max_task_num = self.thread_count * self.page_count
 
+        # ── 2captcha Turnstile fallback (browser gagal → 2captcha) ──
+        from .config import load_config
+        from .twocaptcha_fallback import get_twocaptcha_key
+        _cfg = load_config()
+        _tc = _cfg.get("twocaptcha", {}) or {}
+        self._twocaptcha_key = get_twocaptcha_key(_cfg)
+        self._twocaptcha_enabled = bool(_tc.get("enabled", True)) and bool(self._twocaptcha_key)
+        self._twocaptcha_timeout = int(_tc.get("poll_timeout_s", 120))
+        if self._twocaptcha_enabled:
+            logger.info("[Init] 2captcha Turnstile fallback: ENABLED")
+        else:
+            logger.info("[Init] 2captcha Turnstile fallback: disabled (no key)")
+
+        # ── YesCaptcha Turnstile fallback tier-3 (browser → 2captcha → yescaptcha) ──
+        from .yescaptcha_fallback import get_yescaptcha_keys
+        _yc = _cfg.get("yescaptcha", {}) or {}
+        self._yescaptcha_keys = get_yescaptcha_keys(_cfg)
+        self._yescaptcha_enabled = bool(_yc.get("enabled", True)) and bool(self._yescaptcha_keys)
+        self._yescaptcha_timeout = int(_yc.get("poll_timeout_s", 120))
+        if self._yescaptcha_enabled:
+            logger.info(f"[Init] YesCaptcha Turnstile fallback: ENABLED ({len(self._yescaptcha_keys)} key)")
+        else:
+            logger.info("[Init] YesCaptcha Turnstile fallback: disabled (no key)")
+
         self.app.on_event("startup")(self._startup)
         self.app.on_event("shutdown")(self._shutdown)
         self.app.get("/turnstile")(self.process_turnstile)
         self.app.get("/clearance")(self.process_clearance)
+        self.app.get("/inspect")(self.process_inspect)
         self.app.get("/result")(self.get_result)
         self.app.get("/aws-token")(self.process_aws_token)
         self.app.get("/recaptchaV3")(self.process_recaptcha)
@@ -425,9 +451,53 @@ class ClearanceAPIServer:
                     # Save debug info on each failed round
                     await self._save_debug_on_fail(page, task_id, round_num, url_with_slash)
 
+            # ── 2captcha fallback: browser gagal, coba solve via 2captcha ──
+            if self._twocaptcha_enabled and self._twocaptcha_key:
+                logger.info(f"[Turnstile] Browser gagal {MAX_ROUNDS} putaran, fallback ke 2captcha — {task_id}")
+                try:
+                    from .twocaptcha_fallback import solve_turnstile_2captcha
+                    token = await solve_turnstile_2captcha(
+                        self._twocaptcha_key, sitekey, url_with_slash,
+                        action=action, cdata=cdata,
+                        poll_timeout=self._twocaptcha_timeout,
+                    )
+                    if token:
+                        elapsed = round(time.time() - start_time, 3)
+                        self.results[task_id] = {
+                            "status": "success", "elapsed_time": elapsed,
+                            "value": token, "solver": "2captcha",
+                        }
+                        logger.success(f"[Turnstile] Sukses via 2captcha fallback — {task_id} ({elapsed}s)")
+                        return
+                    logger.warning(f"[Turnstile] 2captcha fallback juga gagal — {task_id}")
+                except Exception as fb_err:
+                    logger.error(f"[Turnstile] 2captcha fallback exception — {task_id}: {fb_err}")
+
+            # ── YesCaptcha fallback tier-3: 2captcha juga gagal ──
+            if self._yescaptcha_enabled and self._yescaptcha_keys:
+                logger.info(f"[Turnstile] Coba YesCaptcha fallback (tier-3) — {task_id}")
+                try:
+                    from .yescaptcha_fallback import solve_turnstile_yescaptcha
+                    token = await solve_turnstile_yescaptcha(
+                        self._yescaptcha_keys, sitekey, url_with_slash,
+                        action=action, cdata=cdata,
+                        poll_timeout=self._yescaptcha_timeout,
+                    )
+                    if token:
+                        elapsed = round(time.time() - start_time, 3)
+                        self.results[task_id] = {
+                            "status": "success", "elapsed_time": elapsed,
+                            "value": token, "solver": "yescaptcha",
+                        }
+                        logger.success(f"[Turnstile] Sukses via YesCaptcha fallback — {task_id} ({elapsed}s)")
+                        return
+                    logger.warning(f"[Turnstile] YesCaptcha fallback juga gagal — {task_id}")
+                except Exception as yc_err:
+                    logger.error(f"[Turnstile] YesCaptcha fallback exception — {task_id}: {yc_err}")
+
             elapsed = round(time.time() - start_time, 3)
             self.results[task_id] = {"status": "error", "elapsed_time": elapsed, "value": "captcha_fail"}
-            logger.warning(f"[Turnstile] Giving up after {MAX_ROUNDS} putaran — {task_id}")
+            logger.warning(f"[Turnstile] Giving up after {MAX_ROUNDS} putaran + fallbacks — {task_id}")
         except Exception as e:
             elapsed = round(time.time() - start_time, 3)
             self.results[task_id] = {"status": "error", "elapsed_time": elapsed, "value": "captcha_fail"}
@@ -443,6 +513,65 @@ class ClearanceAPIServer:
             else:
                 logger.info(f"[Turnstile] Page discarded (context was restarted oleh cleanup) — {task_id}")
 
+
+    # ──────────────────────────────────────────────
+    #  PAGE INSPECTION / COOKIE HELPERS
+    # ──────────────────────────────────────────────
+
+    async def _collect_cf_state(self, page, context):
+        """Return debug-friendly page state: title, frames, sitekeys, and CF cookies."""
+        try:
+            title = await page.title()
+        except Exception:
+            title = ""
+        try:
+            current_url = page.url
+        except Exception:
+            current_url = ""
+        try:
+            body_text = await page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            body_text = ""
+        try:
+            html = await page.content()
+        except Exception:
+            html = ""
+        frames = []
+        try:
+            frames = [f.url for f in page.frames]
+        except Exception:
+            frames = []
+        try:
+            cookies = await context.cookies()
+        except Exception:
+            cookies = []
+        cf_cookies = [
+            {"name": c.get("name"), "domain": c.get("domain"), "path": c.get("path", "/")}
+            for c in cookies
+            if "cf" in str(c.get("name", "")).lower()
+        ]
+        joined = html + "\n" + "\n".join(frames)
+        sitekeys = sorted(set(re.findall(r"0x[0-9A-Za-z_-]{20,}", joined)))
+        cf_clearance_cookie = next((c for c in cookies if c.get("name") == "cf_clearance"), None)
+        return {
+            "title": title,
+            "url": current_url,
+            "text_head": body_text[:1000],
+            "frames": frames,
+            "has_turnstile_string": "turnstile" in joined.lower(),
+            "sitekeys": sitekeys[:20],
+            "cf_cookies": cf_cookies,
+            "cookie_names": [c.get("name") for c in cookies],
+            "has_cf_clearance": bool(cf_clearance_cookie),
+            "cf_clearance": cf_clearance_cookie.get("value") if cf_clearance_cookie else None,
+        }
+
+    def _cookie_header(self, cookies):
+        return "; ".join(
+            f"{c.get('name')}={c.get('value')}"
+            for c in cookies
+            if c.get("name") and c.get("value") is not None
+        )
 
     # ──────────────────────────────────────────────
     #  CF_CLEARANCE SOLVER
@@ -461,17 +590,25 @@ class ClearanceAPIServer:
             logger.info(f"[Clearance] Navigating to {url} — {task_id}")
             await page.goto(url, wait_until="domcontentloaded", timeout=timeout * 1000)
 
-            # Tunggu Cloudflare challenge selesai
-            # Indikator: judul halaman bukan "Just a moment..." dan cf_clearance ada di cookies
+            # Tunggu Cloudflare challenge selesai.
+            # Robust mode: cek cookies global + cookies khusus URL, karena beberapa
+            # domain CF menaruh cf_clearance di parent domain/subdomain berbeda.
             deadline = time.time() + timeout
-            cf_clearance = None
+            cf_cookie = None
+            last_state = {}
+            await page.wait_for_timeout(3000)
             while time.time() < deadline:
                 title = await page.title()
-                cookies = await context.cookies()
-                cf_cookie = next((c for c in cookies if c["name"] == "cf_clearance"), None)
+                cookies_all = await context.cookies()
+                try:
+                    cookies_url = await context.cookies([url])
+                except Exception:
+                    cookies_url = []
+                cookies = cookies_all + [c for c in cookies_url if c not in cookies_all]
+                cf_cookie = next((c for c in cookies if c.get("name") == "cf_clearance"), None)
+                last_state = await self._collect_cf_state(page, context)
 
                 if cf_cookie and "just a moment" not in title.lower():
-                    cf_clearance = cf_cookie["value"]
                     break
 
                 # Jika ada tantangan interaktif, coba tunggu saja
@@ -479,16 +616,22 @@ class ClearanceAPIServer:
 
             elapsed = round(time.time() - start_time, 3)
 
-            if cf_clearance:
+            if cf_cookie:
                 # Collect all cookies from domain
                 all_cookies = await context.cookies()
-                cookie_header = "; ".join(f"{c['name']}={c['value']}" for c in all_cookies)
+                try:
+                    url_cookies = await context.cookies([url])
+                    all_cookies = all_cookies + [c for c in url_cookies if c not in all_cookies]
+                except Exception:
+                    pass
+                cookie_header = self._cookie_header(all_cookies)
                 self.results[task_id] = {
                     "status": "success",
                     "elapsed_time": elapsed,
-                    "cf_clearance": cf_clearance,
+                    "cf_clearance": cf_cookie.get("value"),
                     "user_agent": user_agent,
                     "cookies": cookie_header,
+                    "inspect": {k: v for k, v in last_state.items() if k != "cf_clearance"},
                 }
                 logger.success(f"[Clearance] Sukses — {task_id} ({elapsed}s)")
             else:
@@ -498,6 +641,7 @@ class ClearanceAPIServer:
                     "elapsed_time": elapsed,
                     "value": "clearance_fail",
                     "message": f"cf_clearance not found setelah {timeout}s. Page title: '{title}'",
+                    "inspect": {k: v for k, v in last_state.items() if k != "cf_clearance"},
                 }
                 logger.warning(f"[Clearance] Gagal — {task_id}")
 
@@ -891,6 +1035,45 @@ class ClearanceAPIServer:
         except Exception as e:
             self.results.pop(task_id, None)
             return JSONResponse(content={"status": "error", "message": str(e)}, status_code=500)
+
+    async def process_inspect(
+        self,
+        url: str = Query(..., description="URL target untuk inspect CF/Turnstile state"),
+        wait: int = Query(8, description="Wait seconds after domcontentloaded before inspection"),
+    ):
+        """Inspect a page and return title, frames, Turnstile sitekeys, and CF cookies."""
+        if not url:
+            raise HTTPException(status_code=400, detail={"status": "error", "error": "Parameter 'url' is required"})
+        if self.page_pool.qsize() == 0:
+            return JSONResponse(content={"status": "error", "error": "Server full, try again nanti"}, status_code=429)
+
+        start_time = time.time()
+        page, context = await self.page_pool.get()
+        try:
+            user_agent = await page.evaluate("navigator.userAgent")
+            await page.goto(url, wait_until="domcontentloaded", timeout=max(10, wait + 10) * 1000)
+            await page.wait_for_timeout(max(0, wait) * 1000)
+            state = await self._collect_cf_state(page, context)
+            state.pop("cf_clearance", None)  # never return raw clearance from /inspect
+            return JSONResponse(content={
+                "status": "success",
+                "elapsed_time": round(time.time() - start_time, 3),
+                "user_agent": user_agent,
+                **state,
+            })
+        except Exception as e:
+            return JSONResponse(content={"status": "error", "elapsed_time": round(time.time() - start_time, 3), "value": str(e)}, status_code=500)
+        finally:
+            try:
+                await context.clear_cookies()
+            except Exception:
+                pass
+            try:
+                await page.goto("about:blank")
+            except Exception:
+                pass
+            if context in self.contexts:
+                await self.page_pool.put((page, context))
 
     async def process_clearance(
         self,

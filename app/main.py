@@ -37,7 +37,7 @@ app.version = "0.1.0"
 async def auth_and_ssrf_guard(request: Request, call_next):
     if request.url.path not in ("/health", "/docs", "/openapi.json"):
         verify_api_key(request, server_cfg.get("api_key", ""))
-    if request.url.path in ("/turnstile", "/clearance", "/aws-token", "/recaptchaV3"):
+    if request.url.path in ("/turnstile", "/clearance", "/inspect", "/aws-token", "/recaptchaV3"):
         url = request.query_params.get("url") or request.query_params.get("domain")
         if url:
             validate_target_url(url, allow_private=sec_cfg.get("allow_private_targets", False), schemes=tuple(sec_cfg.get("allowed_schemes", ["http", "https"])))

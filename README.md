@@ -27,6 +27,7 @@ See [`ATTRIBUTION.md`](ATTRIBUTION.md) for source/license notes and [`COMPARISON
 - SSRF guard for URL-fetching endpoints.
 - `/health` and `/stats` endpoints.
 - Single project config file: `config.example.yaml`.
+- **3-tier Turnstile fallback chain**: browser (Camoufox) → 2captcha → YesCaptcha (multi-key), so a failed local solve auto-hands off to paid solvers instead of erroring.
 - Docker Compose example.
 - systemd service template.
 - Smoke test script.
@@ -90,6 +91,23 @@ Core endpoints:
 - `GET|POST /recaptchaV3`
 - `POST /solve`
 - `GET /result?id=<task_id>`
+
+## Turnstile fallback chain
+
+`/turnstile` solves in three tiers. If a tier fails, the next one is tried automatically before the request errors:
+
+1. **Browser (Camoufox)** — local headless solve, `MAX_ROUNDS` retries. Free, no external cost.
+2. **2captcha** — modern JSON API v2 (`createTask` / `getTaskResult`). The legacy `in.php` GET API is deprecated for Turnstile and returns `ERROR_BAD_PARAMETERS`.
+3. **YesCaptcha** — CapSolver-compatible `createTask` API, supports multiple client keys tried in order so an exhausted/blocked key does not kill the fallback.
+
+Enable/configure in `config.yaml` (`twocaptcha:` / `yescaptcha:` sections). Keys are best supplied via environment variables so they never land in the repo:
+
+```bash
+export TWOCAPTCHA_API_KEY="your_2captcha_key"
+export YESCAPTCHA_API_KEY="key1,key2"   # comma-separated for multiple keys
+```
+
+Cloudflare Challenge-page params (`action`, `data`, `pagedata`) are forwarded to both services when provided; standalone widgets need only `sitekey` + `url`. The successful solver is reported in the result JSON as `"solver": "2captcha" | "yescaptcha"`.
 
 ## Test status from initial A1 run
 
